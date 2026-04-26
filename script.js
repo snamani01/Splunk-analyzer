@@ -1,313 +1,533 @@
+/* ==========================================================
+   SALESFORCE SPLUNK ANALYZER
+   STRICT MODE
+   - If no valid time => skip row
+   - If no real Salesforce ID => skip row
+   - No placeholder IDs
+   - Only meaningful rows shown
+========================================================== */
+
+let globalResults = [];
+let groupedCache = {};
+
+/* ==========================================================
+   MAIN
+========================================================== */
 function analyzeLogs(){
 
-    const file = document.getElementById("fileInput").files[0];
+const file = document.getElementById("fileInput").files[0];
 
-    if(!file){
-        alert("Upload CSV first");
-        return;
-    }
-
-    const reader = new FileReader();
-
-    reader.onload = function(e){
-
-        const text = e.target.result;
-        const rows = parseCSV(text);
-
-        if(rows.length < 2){
-            alert("Invalid CSV");
-            return;
-        }
-
-        const headers = rows[0];
-
-        const timeIndex = findColumn(headers, [
-            "_time","time","timestamp"
-        ]);
-
-        const rawIndex = findColumn(headers, [
-            "therest","_raw","message","log"
-        ]);
-
-        const results = [];
-
-        for(let i=1;i<rows.length;i++){
-
-            const row = rows[i];
-
-            const time =
-                timeIndex >= 0 && row[timeIndex]
-                ? formatDate(row[timeIndex])
-                : "-";
-
-            const msg =
-                rawIndex >= 0
-                ? row[rawIndex]
-                : row.join(" ");
-
-            const flowId = extractFlowId(msg);
-
-            if(!flowId) continue;
-
-            const action = detectAction(msg);
-            const error = detectError(msg);
-
-            results.push({
-                time,
-                flowId,
-                action,
-                error
-            });
-        }
-
-        displayTimeline(results);
-        displayGrouped(results);
-        displaySummary(results);
-    };
-
-    reader.readAsText(file);
+if(!file){
+alert("Upload CSV first");
+return;
 }
 
+showLoading("Processing CSV...");
 
-/* ==============================
-   CSV PARSER
-============================== */
+const reader = new FileReader();
+
+reader.onload = function(e){
+
+setTimeout(()=>{
+
+const rows = parseCSV(e.target.result);
+
+if(rows.length < 2){
+hideLoading();
+alert("Invalid CSV");
+return;
+}
+
+processRows(rows);
+
+},50);
+
+};
+
+reader.readAsText(file);
+}
+
+/* ==========================================================
+   PROCESS
+========================================================== */
+function processRows(rows){
+
+const headers = rows[0];
+
+const timeIndex = findColumn(headers,[
+"_time","time","timestamp","date"
+]);
+
+const rawIndex = findColumn(headers,[
+"therest","_raw","message","log","detail"
+]);
+
+const results = [];
+
+for(let i=1;i<rows.length;i++){
+
+const row = rows[i];
+if(!row) continue;
+
+const fullText = row.join(" ");
+
+const msg =
+rawIndex >=0 && row[rawIndex]
+? String(row[rawIndex])
+: fullText;
+
+/* Skip empty rows */
+if(!msg.trim()) continue;
+
+/* STRICT TIME */
+const rawTime =
+timeIndex >=0 && row[timeIndex]
+? row[timeIndex]
+: "";
+
+const time = formatDate(rawTime);
+
+/* if invalid time skip */
+if(time === "-") continue;
+
+/* STRICT ID REQUIRED */
+const info = detectAutomation(fullText);
+
+/* If no valid ID skip row */
+if(info.id === "-") continue;
+
+const action = detectAction(fullText);
+const error = detectError(fullText);
+const errorDetails =
+error==="Yes"
+? extractError(fullText)
+: "-";
+
+results.push({
+time,
+type:info.type,
+name:info.name,
+id:info.id,
+action,
+error,
+errorDetails
+});
+
+}
+
+globalResults = results;
+
+renderSummary(results);
+renderTable(results);
+prepareGrouped(results);
+
+hideLoading();
+}
+
+/* ==========================================================
+   CSV
+========================================================== */
 function parseCSV(text){
 
-    const lines = text.split(/\r?\n/);
-    const rows = [];
+const lines = text.split(/\r?\n/);
+const rows = [];
 
-    for(let line of lines){
+for(let line of lines){
 
-        if(!line.trim()) continue;
+if(!line.trim()) continue;
 
-        let row = [];
-        let current = "";
-        let inQuotes = false;
+let row = [];
+let cur = "";
+let quote = false;
 
-        for(let i=0;i<line.length;i++){
+for(let i=0;i<line.length;i++){
 
-            const char = line[i];
+const ch = line[i];
 
-            if(char === '"'){
-                inQuotes = !inQuotes;
-            }
-            else if(char === "," && !inQuotes){
-                row.push(current);
-                current = "";
-            }
-            else{
-                current += char;
-            }
-        }
-
-        row.push(current);
-        rows.push(row);
-    }
-
-    return rows;
+if(ch === '"'){
+quote = !quote;
+}
+else if(ch === "," && !quote){
+row.push(cur);
+cur = "";
+}
+else{
+cur += ch;
+}
 }
 
+row.push(cur);
+rows.push(row);
+}
 
-/* ==============================
+return rows;
+}
+
+/* ==========================================================
    FIND COLUMN
-============================== */
+========================================================== */
 function findColumn(headers,names){
 
-    const lower = headers.map(h => h.toLowerCase());
+const lower =
+headers.map(x =>
+String(x).toLowerCase()
+);
 
-    for(let name of names){
+for(let n of names){
 
-        const index = lower.findIndex(h => h.includes(name));
+const idx =
+lower.findIndex(h =>
+h.includes(n)
+);
 
-        if(index >= 0) return index;
-    }
-
-    return -1;
+if(idx >=0) return idx;
 }
 
-
-/* ==============================
-   DATE FORMAT
-============================== */
-function formatDate(value){
-
-    const d = new Date(value);
-
-    if(isNaN(d)) return value;
-
-    return d.toLocaleString();
+return -1;
 }
 
+/* ==========================================================
+   DATE
+========================================================== */
+function formatDate(v){
 
-/* ==============================
-   FLOW ID
-   15 + 18 same
-============================== */
-function extractFlowId(msg){
+if(!v || !String(v).trim()) return "-";
 
-    const ids = msg.match(/\b[a-zA-Z0-9]{15,18}\b/g);
+const d = new Date(v);
 
-    if(!ids) return "";
+if(isNaN(d)) return "-";
 
-    for(let id of ids){
-
-        if(id.startsWith("301")){
-            return normalizeSalesforceId(id);
-        }
-    }
-
-    return "";
+return d.toLocaleString();
 }
 
-function normalizeSalesforceId(id){
+/* ==========================================================
+   DETECT AUTOMATION + REAL IDS ONLY
+========================================================== */
+function detectAutomation(text){
 
-    if(id.length === 18){
-        return id.substring(0,15);
-    }
+text = String(text || "");
 
-    return id;
+/* Salesforce IDs only */
+const ids =
+text.match(/\b(301|01p|01q|707)[a-zA-Z0-9]{12,15}\b/g) || [];
+
+for(let id of ids){
+
+const shortId =
+id.length===18
+? id.substring(0,15)
+: id;
+
+const prefix =
+shortId.substring(0,3).toLowerCase();
+
+if(prefix==="301"){
+return {
+type:"Flow",
+name:extractFlowName(text),
+id:shortId
+};
 }
 
-
-/* ==============================
-   ACTION DETECTOR
-============================== */
-function detectAction(msg){
-
-    const lower = msg.toLowerCase();
-
-    // Detect action + token like:
-    // FastUpdate A-202604-XYZ
-    let dynamic = msg.match(
-        /\b([A-Z][a-zA-Z]+)\s*[`'"]?([A-Z]-[A-Za-z0-9\-_]+)/i
-    );
-
-    if(dynamic){
-        return dynamic[1] + " (" + dynamic[2] + ")";
-    }
-
-    if(lower.includes("start")) return "Started";
-    if(lower.includes("begin")) return "Started";
-
-    if(lower.includes("finish")) return "Finished";
-    if(lower.includes("complete")) return "Completed";
-
-    if(lower.includes("insert")) return "Inserted";
-    if(lower.includes("delete")) return "Deleted";
-
-    if(lower.includes("update")) return "Updated";
-
-    if(lower.includes("error")) return "Failed";
-    if(lower.includes("fail")) return "Failed";
-    if(lower.includes("exception")) return "Failed";
-
-    return "Executed";
+if(prefix==="01p"){
+return {
+type:"Apex",
+name:extractApexName(text),
+id:shortId
+};
 }
 
+if(prefix==="01q"){
+return {
+type:"Trigger",
+name:extractTriggerName(text),
+id:shortId
+};
+}
 
-/* ==============================
+if(prefix==="707"){
+return {
+type:"Batch",
+name:"Async Job",
+id:shortId
+};
+}
+}
+
+return {
+type:"Unknown",
+name:"-",
+id:"-"
+};
+}
+
+/* ==========================================================
+   NAMES
+========================================================== */
+function extractFlowName(text){
+
+let m;
+
+m = text.match(
+/(AutoLaunchedFlow|RecordAfterSave|RecordBeforeSave)/i
+);
+if(m) return m[1];
+
+return "Flow";
+}
+
+function extractApexName(text){
+
+let m;
+
+m = text.match(
+/Class\.([A-Za-z0-9_]+)/i
+);
+
+if(m) return m[1];
+
+return "Apex";
+}
+
+function extractTriggerName(text){
+
+let m;
+
+m = text.match(
+/Trigger\.([A-Za-z0-9_]+)/i
+);
+
+if(m) return m[1];
+
+return "Trigger";
+}
+
+/* ==========================================================
+   ACTION
+========================================================== */
+function detectAction(text){
+
+const lower =
+String(text).toLowerCase();
+
+/* FastUpdate etc */
+let m = text.match(
+/\b([A-Z][a-zA-Z]+)\s*([A-Z]-[A-Za-z0-9\-_]+)/);
+
+if(m){
+return m[1] + " (" + m[2] + ")";
+}
+
+if(lower.includes("start")) return "Started";
+if(lower.includes("complete")) return "Completed";
+if(lower.includes("update")) return "Updated";
+if(lower.includes("insert")) return "Inserted";
+if(lower.includes("delete")) return "Deleted";
+if(lower.includes("post")) return "POST";
+if(lower.includes("get")) return "GET";
+if(lower.includes("fail")) return "Failed";
+if(lower.includes("error")) return "Failed";
+
+return "Executed";
+}
+
+/* ==========================================================
    ERROR
-============================== */
-function detectError(msg){
+========================================================== */
+function detectError(text){
 
-    const lower = msg.toLowerCase();
+const lower =
+String(text).toLowerCase();
 
-    if(
-        lower.includes("error") ||
-        lower.includes("exception") ||
-        lower.includes("failed") ||
-        lower.includes("fatal")
-    ){
-        return "Yes";
-    }
-
-    return "No";
+return (
+lower.includes("error") ||
+lower.includes("exception") ||
+lower.includes("failed") ||
+lower.includes("fatal") ||
+lower.includes("gack")
+) ? "Yes" : "No";
 }
 
+function extractError(text){
 
-/* ==============================
-   TIMELINE
-============================== */
-function displayTimeline(results){
+let m;
 
-    const tbody = document.querySelector("#resultTable tbody");
-    tbody.innerHTML = "";
+m = text.match(
+/([A-Za-z0-9_.]+Exception:.*)/i
+);
+if(m) return trimLong(m[1]);
 
-    results.sort((a,b)=>
-        new Date(a.time) - new Date(b.time)
-    );
+m = text.match(
+/error[: ]+(.*)/i
+);
+if(m) return trimLong(m[1]);
 
-    results.forEach(r => {
-
-        tbody.innerHTML += `
-        <tr>
-            <td>${r.time}</td>
-            <td>${r.flowId}</td>
-            <td>${r.action}</td>
-            <td>${r.error}</td>
-        </tr>
-        `;
-    });
+return "Unknown Error";
 }
 
+function trimLong(t){
 
-/* ==============================
-   GROUPED VIEW
-============================== */
-function displayGrouped(results){
-
-    const div =
-        document.getElementById("groupedResults");
-
-    let grouped = {};
-
-    results.forEach(r => {
-
-        if(!grouped[r.flowId]){
-            grouped[r.flowId] = [];
-        }
-
-        grouped[r.flowId].push(r);
-    });
-
-    let html = "";
-
-    for(let id in grouped){
-
-        html += `<div class="flowCard">`;
-        html += `<h3>${id}</h3>`;
-
-        grouped[id].forEach(item => {
-
-            html += `
-            <div class="eventLine">
-                ${item.time} → ${item.action}
-                ${item.error === "Yes"
-                    ? '<span class="error"> ❌</span>'
-                    : ''
-                }
-            </div>
-            `;
-        });
-
-        html += `</div>`;
-    }
-
-    div.innerHTML = html;
+if(t.length > 180){
+return t.substring(0,180)+"...";
 }
 
+return t;
+}
 
-/* ==============================
+/* ==========================================================
    SUMMARY
-============================== */
-function displaySummary(results){
+========================================================== */
+function renderSummary(data){
 
-    const total = results.length;
-    const errors =
-        results.filter(x => x.error === "Yes").length;
-
-    document.getElementById("summary").innerHTML =
-        "Total Events: " + total +
-        " | Errors: " + errors;
+document.getElementById("summaryCards").innerHTML = `
+<div class="card"><h3>Total Valid Rows</h3><div class="num">${data.length}</div></div>
+<div class="card"><h3>Flows</h3><div class="num">${count(data,"Flow")}</div></div>
+<div class="card"><h3>Apex</h3><div class="num">${count(data,"Apex")}</div></div>
+<div class="card"><h3>Triggers</h3><div class="num">${count(data,"Trigger")}</div></div>
+<div class="card"><h3>Batch</h3><div class="num">${count(data,"Batch")}</div></div>
+<div class="card"><h3>Errors</h3><div class="num">${data.filter(x=>x.error==="Yes").length}</div></div>
+`;
 }
+
+function count(arr,type){
+return arr.filter(x=>x.type===type).length;
+}
+
+/* ==========================================================
+   TABLE
+========================================================== */
+function renderTable(data){
+
+const tbody =
+document.querySelector("#resultTable tbody");
+
+if(data.length===0){
+tbody.innerHTML =
+`<tr><td colspan="7">No valid rows found</td></tr>`;
+return;
+}
+
+let html = "";
+
+data.sort((a,b)=>
+new Date(a.time)-new Date(b.time)
+);
+
+data.slice(0,1500).forEach(r=>{
+
+html += `
+<tr>
+<td>${r.time}</td>
+<td>${r.type}</td>
+<td>${r.name}</td>
+<td>${r.id}</td>
+<td>${r.action}</td>
+<td class="${r.error==="Yes"?"bad":"ok"}">${r.error}</td>
+<td>${r.errorDetails}</td>
+</tr>
+`;
+});
+
+tbody.innerHTML = html;
+}
+
+/* ==========================================================
+   GROUPED
+========================================================== */
+function prepareGrouped(data){
+
+groupedCache = {};
+
+data.forEach(r=>{
+
+const key =
+r.type + " | " + r.id;
+
+if(!groupedCache[key]){
+groupedCache[key] = [];
+}
+
+groupedCache[key].push(r);
+});
+
+renderGrouped();
+}
+
+function renderGrouped(){
+
+const div =
+document.getElementById("groupedResults");
+
+let html = "";
+
+Object.keys(groupedCache)
+.slice(0,100)
+.forEach(key=>{
+
+html += `
+<div class="groupCard">
+<h3>${key}</h3>
+`;
+
+groupedCache[key]
+.slice(0,20)
+.forEach(x=>{
+
+html += `
+<div class="event">
+${x.time} → ${x.action}
+<div class="small">
+${x.error==="Yes"
+? "❌ " + x.errorDetails
+: "Success"}
+</div>
+</div>
+`;
+});
+
+html += `</div>`;
+});
+
+div.innerHTML =
+html || "No grouped data";
+}
+
+/* ==========================================================
+   SEARCH
+========================================================== */
+function filterRows(){
+
+const q =
+document.getElementById("searchBox")
+.value.toLowerCase();
+
+const filtered =
+globalResults.filter(r=>
+
+r.time.toLowerCase().includes(q) ||
+r.type.toLowerCase().includes(q) ||
+r.name.toLowerCase().includes(q) ||
+r.id.toLowerCase().includes(q) ||
+r.action.toLowerCase().includes(q)
+
+);
+
+renderTable(filtered);
+prepareGrouped(filtered);
+}
+
+/* ==========================================================
+   LOADING
+========================================================== */
+function showLoading(msg){
+
+document.getElementById("summaryCards").innerHTML =
+`
+<div class="card">
+<h3>Status</h3>
+<div class="num">${msg}</div>
+</div>
+`;
+}
+
+function hideLoading(){}
