@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Salesforce Flow Log Analyzer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<div class="container">
+
+    <h1>Salesforce Flow Log Analyzer</h1>
+
+    <p class="subtitle">
+        Upload Splunk / Salesforce CSV logs to detect exact timestamps,
+        Flow IDs, FastUpdate actions, grouped timeline, and errors.
+    </p>
+
+    <div class="uploadBox">
+        <input type="file" id="fileInput" accept=".csv">
+        <button onclick="analyzeLogs()">Analyze CSV</button>
+    </div>
+
+    <div id="summary">
+        Waiting for CSV file...
+    </div>
+
+    <h2>Chronological Timeline</h2>
+
+    <div class="tableWrap">
+        <table id="resultTable">
+            <thead>
+                <tr>
+                    <th>Exact Time</th>
+                    <th>Flow ID</th>
+                    <th>Action</th>
+                    <th>Error</th>
+                </tr>
+            </thead>
+
+            <tbody>
+                <tr>
+                    <td colspan="4">No data loaded</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <h2>Grouped by Flow</h2>
+
+    <div id="groupedResults">
+        No grouped data yet
+    </div>
+
+</div>
+
+<script src="script.js"></script>
+
+</body>
+</html>
