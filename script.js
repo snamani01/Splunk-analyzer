@@ -1,10 +1,10 @@
 /* ==========================================================
    SALESFORCE SPLUNK ANALYZER
-   STRICT MODE
-   - If no valid time => skip row
-   - If no real Salesforce ID => skip row
+   STRICT MODE + MILLISECONDS TIME
+   - Shows milliseconds in timestamp
+   - Skip rows without valid time
+   - Skip rows without real Salesforce IDs
    - No placeholder IDs
-   - Only meaningful rows shown
 ========================================================== */
 
 let globalResults = [];
@@ -76,32 +76,25 @@ rawIndex >=0 && row[rawIndex]
 ? String(row[rawIndex])
 : fullText;
 
-/* Skip empty rows */
 if(!msg.trim()) continue;
 
-/* STRICT TIME */
+/* TIME */
 const rawTime =
 timeIndex >=0 && row[timeIndex]
 ? row[timeIndex]
 : "";
 
-const time = formatDate(rawTime);
+const time = formatDateWithMs(rawTime);
 
-/* if invalid time skip */
 if(time === "-") continue;
 
-/* STRICT ID REQUIRED */
+/* ID REQUIRED */
 const info = detectAutomation(fullText);
 
-/* If no valid ID skip row */
 if(info.id === "-") continue;
 
 const action = detectAction(fullText);
 const error = detectError(fullText);
-const errorDetails =
-error==="Yes"
-? extractError(fullText)
-: "-";
 
 results.push({
 time,
@@ -110,7 +103,10 @@ name:info.name,
 id:info.id,
 action,
 error,
-errorDetails
+errorDetails:
+error==="Yes"
+? extractError(fullText)
+: "-"
 });
 
 }
@@ -168,46 +164,96 @@ return rows;
 ========================================================== */
 function findColumn(headers,names){
 
-const lower =
-headers.map(x =>
+const lower = headers.map(x =>
 String(x).toLowerCase()
 );
 
 for(let n of names){
 
-const idx =
-lower.findIndex(h =>
+const idx = lower.findIndex(h =>
 h.includes(n)
 );
 
-if(idx >=0) return idx;
+if(idx >= 0) return idx;
 }
 
 return -1;
 }
 
 /* ==========================================================
-   DATE
+   TIME WITH MILLISECONDS
 ========================================================== */
-function formatDate(v){
+function formatDateWithMs(v){
 
 if(!v || !String(v).trim()) return "-";
 
-const d = new Date(v);
+/* Handle numeric timestamp like 20260426051508.034 */
+let raw = String(v).trim();
 
-if(isNaN(d)) return "-";
+/* ISO / normal date parse */
+let d = new Date(raw);
 
-return d.toLocaleString();
+if(!isNaN(d)){
+return buildDateString(d);
+}
+
+/* Custom format: YYYYMMDDHHMMSS.mmm */
+let m = raw.match(
+/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{3})/
+);
+
+if(m){
+
+const year = +m[1];
+const mon = +m[2]-1;
+const day = +m[3];
+const hr = +m[4];
+const min = +m[5];
+const sec = +m[6];
+const ms = +m[7];
+
+d = new Date(year,mon,day,hr,min,sec,ms);
+
+return buildDateString(d);
+}
+
+return "-";
+}
+
+function buildDateString(d){
+
+let month = d.getMonth()+1;
+let day = d.getDate();
+let year = d.getFullYear();
+
+let hr = d.getHours();
+let ampm = hr >=12 ? "PM":"AM";
+
+hr = hr % 12;
+if(hr===0) hr = 12;
+
+let min = pad(d.getMinutes());
+let sec = pad(d.getSeconds());
+let ms = pad3(d.getMilliseconds());
+
+return `${month}/${day}/${year}, ${hr}:${min}:${sec}.${ms} ${ampm}`;
+}
+
+function pad(n){
+return String(n).padStart(2,"0");
+}
+
+function pad3(n){
+return String(n).padStart(3,"0");
 }
 
 /* ==========================================================
-   DETECT AUTOMATION + REAL IDS ONLY
+   DETECT AUTOMATION
 ========================================================== */
 function detectAutomation(text){
 
 text = String(text || "");
 
-/* Salesforce IDs only */
 const ids =
 text.match(/\b(301|01p|01q|707)[a-zA-Z0-9]{12,15}\b/g) || [];
 
@@ -262,15 +308,15 @@ id:"-"
 }
 
 /* ==========================================================
-   NAMES
+   NAME HELPERS
 ========================================================== */
 function extractFlowName(text){
 
-let m;
-
-m = text.match(
+let m =
+text.match(
 /(AutoLaunchedFlow|RecordAfterSave|RecordBeforeSave)/i
 );
+
 if(m) return m[1];
 
 return "Flow";
@@ -278,11 +324,8 @@ return "Flow";
 
 function extractApexName(text){
 
-let m;
-
-m = text.match(
-/Class\.([A-Za-z0-9_]+)/i
-);
+let m =
+text.match(/Class\.([A-Za-z0-9_]+)/i);
 
 if(m) return m[1];
 
@@ -291,11 +334,8 @@ return "Apex";
 
 function extractTriggerName(text){
 
-let m;
-
-m = text.match(
-/Trigger\.([A-Za-z0-9_]+)/i
-);
+let m =
+text.match(/Trigger\.([A-Za-z0-9_]+)/i);
 
 if(m) return m[1];
 
@@ -307,15 +347,14 @@ return "Trigger";
 ========================================================== */
 function detectAction(text){
 
-const lower =
-String(text).toLowerCase();
+const lower = text.toLowerCase();
 
-/* FastUpdate etc */
-let m = text.match(
+let m =
+text.match(
 /\b([A-Z][a-zA-Z]+)\s*([A-Z]-[A-Za-z0-9\-_]+)/);
 
 if(m){
-return m[1] + " (" + m[2] + ")";
+return `${m[1]} (${m[2]})`;
 }
 
 if(lower.includes("start")) return "Started";
@@ -336,8 +375,7 @@ return "Executed";
 ========================================================== */
 function detectError(text){
 
-const lower =
-String(text).toLowerCase();
+const lower = text.toLowerCase();
 
 return (
 lower.includes("error") ||
@@ -350,16 +388,14 @@ lower.includes("gack")
 
 function extractError(text){
 
-let m;
+let m =
+text.match(/([A-Za-z0-9_.]+Exception:.*)/i);
 
-m = text.match(
-/([A-Za-z0-9_.]+Exception:.*)/i
-);
 if(m) return trimLong(m[1]);
 
-m = text.match(
-/error[: ]+(.*)/i
-);
+m =
+text.match(/error[: ]+(.*)/i);
+
 if(m) return trimLong(m[1]);
 
 return "Unknown Error";
@@ -367,11 +403,9 @@ return "Unknown Error";
 
 function trimLong(t){
 
-if(t.length > 180){
-return t.substring(0,180)+"...";
-}
-
-return t;
+return t.length > 180
+? t.substring(0,180)+"..."
+: t;
 }
 
 /* ==========================================================
@@ -380,7 +414,7 @@ return t;
 function renderSummary(data){
 
 document.getElementById("summaryCards").innerHTML = `
-<div class="card"><h3>Total Valid Rows</h3><div class="num">${data.length}</div></div>
+<div class="card"><h3>Total</h3><div class="num">${data.length}</div></div>
 <div class="card"><h3>Flows</h3><div class="num">${count(data,"Flow")}</div></div>
 <div class="card"><h3>Apex</h3><div class="num">${count(data,"Apex")}</div></div>
 <div class="card"><h3>Triggers</h3><div class="num">${count(data,"Trigger")}</div></div>
@@ -448,6 +482,7 @@ groupedCache[key] = [];
 }
 
 groupedCache[key].push(r);
+
 });
 
 renderGrouped();
@@ -483,6 +518,7 @@ ${x.error==="Yes"
 </div>
 </div>
 `;
+
 });
 
 html += `</div>`;
@@ -502,7 +538,7 @@ document.getElementById("searchBox")
 .value.toLowerCase();
 
 const filtered =
-globalResults.filter(r=>
+globalResults.filter(r =>
 
 r.time.toLowerCase().includes(q) ||
 r.type.toLowerCase().includes(q) ||
@@ -521,8 +557,7 @@ prepareGrouped(filtered);
 ========================================================== */
 function showLoading(msg){
 
-document.getElementById("summaryCards").innerHTML =
-`
+document.getElementById("summaryCards").innerHTML = `
 <div class="card">
 <h3>Status</h3>
 <div class="num">${msg}</div>
